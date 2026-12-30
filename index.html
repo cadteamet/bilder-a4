@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bilder på A4</title>
+<style>
+:root{--bg:#f4f4f2;--card:#fff;--ink:#1c1c1a;--dim:#66665f;--line:#d9d9d3;--acc:#1f5fbf;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#222220;--ink:#ecece6;--dim:#a2a29a;--line:#3a3a36;--acc:#7fb0ff;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;padding:20px;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,420px);gap:20px;align-items:start}
+@media (max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
+h1{font-size:21px;margin:0 0 4px}
+p{margin:0 0 12px;color:var(--dim)}
+#drop{display:block;border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;background:var(--card);cursor:pointer}
+#drop.over{border-color:var(--acc)}
+#drop input{display:none}
+.opts{display:flex;flex-wrap:wrap;gap:14px;margin:12px 0;align-items:center}
+input[type=number],select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+input[type=number]{width:72px}
+.item{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+.item img{width:64px;height:64px;object-fit:contain}
+.name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-bottom:6px}
+.fields{display:flex;flex-wrap:wrap;gap:8px}
+.fields label{font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:2px}
+.note{font-size:12px;color:var(--bad);margin-top:4px}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:inherit;padding:6px 12px}
+.del{align-self:start;padding:2px 9px}
+aside{position:sticky;top:12px}
+@media (max-width:800px){aside{position:static}}
+canvas{width:100%;height:auto;background:#fff;border:1px solid var(--line);box-shadow:0 2px 10px #0002}
+#save{width:100%;margin-top:12px;padding:11px;background:var(--acc);border-color:var(--acc);color:var(--card);font-weight:600}
+#save:disabled{opacity:.45;cursor:default}
+#status{margin-top:8px;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<section>
+  <h1>Bilder på A4</h1>
+  <p>Lägg in bilderna och ange mått i mm. Fyll i bredd eller höjd så räknas den andra ut.</p>
+  <label id="drop">Tryck för att välja bilder. På dator kan du även dra hit dom eller klistra in.<input id="file" type="file" accept="image/*" multiple></label>
+  <div class="opts">
+    <label>Marginal <input id="margin" type="number" min="0" max="40" value="5"> mm</label>
+    <label>Mellanrum <input id="gap" type="number" min="0" max="30" step="0.5" value="3"> mm</label>
+    <label><input id="cut" type="checkbox" checked> Skärlinjer</label>
+    <label><input id="rot" type="checkbox" checked> Får roteras</label>
+    <label><input id="land" type="checkbox"> Liggande A4</label>
+  </div>
+  <div id="list"></div>
+</section>
+<aside>
+  <canvas id="prev" width="840" height="1188"></canvas>
+  <button id="save" disabled>Ladda ner PDF</button>
+  <div id="status" role="status"></div>
+  <p style="margin-top:8px;font-size:13px">Vid utskrift: välj <b>Verklig storlek</b> eller 100 %, inte "Anpassa till sida".</p>
+</aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let items=[],placed=[],missing=0;
+const num=(id,d)=>{const v=parseFloat($(id).value);return isFinite(v)&&v>=0?v:d};
+const page=()=>$('land').checked?[297,210]:[210,297];
+
+function size(it){
+  const r=it.img.naturalWidth/it.img.naturalHeight||1;
+  let w=parseFloat(it.w),h=parseFloat(it.h);
+  w=w>0?w:0;h=h>0?h:0;
+  if(!w&&!h)return null;
+  if(!w)w=h*r; if(!h)h=w/r;
+  return{w,h};
+}
+
+function addSrc(src,name){
+  const img=new Image();
+  const it={src,name,img,w:'50',h:'',n:1,fit:'crop'};
+  items.push(it);
+  img.onload=()=>{renderList();update()};
+  img.onerror=()=>{items=items.filter(x=>x!==it);renderList();update();$('status').textContent='Kunde inte läsa '+name+'. Spara den som JPG eller PNG.'};
+  img.src=src;
+}
+function addFiles(files){
+  for(const f of files){
+    if(!f.type.startsWith('image/'))continue;
+    const r=new FileReader();
+    r.onload=()=>addSrc(r.result,f.name||'Inklistrad bild');
+    r.readAsDataURL(f);
+  }
+}
+$('file').onchange=e=>{addFiles(e.target.files);e.target.value=''};
+addEventListener('paste',e=>addFiles(e.clipboardData.files));
+addEventListener('dragover',e=>{e.preventDefault();$('drop').classList.add('over')});
+addEventListener('dragleave',()=>$('drop').classList.remove('over'));
+addEventListener('drop',e=>{e.preventDefault();$('drop').classList.remove('over');addFiles(e.dataTransfer.files)});
+
+function field(label,it,key,attrs){
+  const l=document.createElement('label');l.textContent=label;
+  const i=document.createElement('input');Object.assign(i,{type:'number',min:0,value:it[key]},attrs);
+  i.dataset.key=key;
+  i.oninput=()=>{it[key]=i.value;update()};
+  l.appendChild(i);return l;
+}
+function renderList(){
+  $('list').textContent='';
+  for(const it of items){
+    const row=document.createElement('div');row.className='item';
+    const im=document.createElement('img');im.src=it.src;im.alt='';
+    const mid=document.createElement('div');mid.style.minWidth=0;
+    const nm=document.createElement('div');nm.className='name';nm.textContent=it.name;
+    const f=document.createElement('div');f.className='fields';
+    f.append(field('Bredd mm',it,'w',{step:'any'}),field('Höjd mm',it,'h',{step:'any'}),field('Antal',it,'n',{step:1,min:1}));
+    const l=document.createElement('label');l.textContent='Om formatet inte stämmer';
+    const s=document.createElement('select');
+    for(const[v,t]of[['crop','Beskär'],['fit','Visa hela'],['stretch','Sträck']])s.add(new Option(t,v));
+    s.value=it.fit;s.onchange=()=>{it.fit=s.value;update()};
+    l.appendChild(s);f.appendChild(l);
+    const note=document.createElement('div');note.className='note';it.note=note;
+    mid.append(nm,f,note);
+    const del=document.createElement('button');del.className='del';del.textContent='×';del.title='Ta bort';
+    del.onclick=()=>{items=items.filter(x=>x!==it);renderList();update()};
+    row.append(im,mid,del);$('list').appendChild(row);
+  }
+}
+
+// MaxRects-packning, provar flera sorteringar och tar den som får plats med mest
+function pack(list,W,H,gap,rotate){
+  const sorts=[(a,b)=>b.w*b.h-a.w*a.h,(a,b)=>Math.max(b.w,b.h)-Math.max(a.w,a.h),(a,b)=>b.h-a.h,(a,b)=>b.w-a.w];
+  let best=null;
+  for(const sort of sorts)for(const rule of['short','top']){
+    let free=[{x:0,y:0,w:W+gap,h:H+gap}],out=[],area=0;
+    for(const r of[...list].sort(sort)){
+      let pick=null;
+      for(const f of free)for(const turned of rotate?[false,true]:[false]){
+        const w=(turned?r.h:r.w)+gap,h=(turned?r.w:r.h)+gap;
+        if(w>f.w+1e-6||h>f.h+1e-6)continue;
+        const s=rule==='short'?[Math.min(f.w-w,f.h-h),Math.max(f.w-w,f.h-h)]:[f.y+h,f.x];
+        if(!pick||s[0]<pick.s[0]-1e-6||(Math.abs(s[0]-pick.s[0])<1e-6&&s[1]<pick.s[1]))pick={s,x:f.x,y:f.y,w,h,turned};
+      }
+      if(!pick)continue;
+      out.push({it:r.it,x:pick.x,y:pick.y,w:pick.w-gap,h:pick.h-gap,turned:pick.turned});
+      area+=r.w*r.h;
+      const p=pick,next=[];
+      for(const f of free){
+        if(p.x>=f.x+f.w||p.x+p.w<=f.x||p.y>=f.y+f.h||p.y+p.h<=f.y){next.push(f);continue}
+        if(p.x>f.x)next.push({x:f.x,y:f.y,w:p.x-f.x,h:f.h});
+        if(p.x+p.w<f.x+f.w)next.push({x:p.x+p.w,y:f.y,w:f.x+f.w-p.x-p.w,h:f.h});
+        if(p.y>f.y)next.push({x:f.x,y:f.y,w:f.w,h:p.y-f.y});
+        if(p.y+p.h<f.y+f.h)next.push({x:f.x,y:p.y+p.h,w:f.w,h:f.y+f.h-p.y-p.h});
+      }
+      free=next.filter((a,i)=>!next.some((b,j)=>i!==j&&a.x>=b.x&&a.y>=b.y&&a.x+a.w<=b.x+b.w&&a.y+a.h<=b.y+b.h&&(j<i||a.w!==b.w||a.h!==b.h||a.x!==b.x||a.y!==b.y)));
+    }
+    if(!best||out.length>best.out.length||(out.length===best.out.length&&area>best.area))best={out,area};
+  }
+  return best.out;
+}
+
+// Ritar en bild i sin målstorlek (w×h i pixlar) enligt valt läge
+function draw(ctx,it,x,y,w,h,turned){
+  ctx.save();ctx.translate(x,y);
+  if(turned){ctx.translate(w,0);ctx.rotate(Math.PI/2);[w,h]=[h,w]}
+  const im=it.img,iw=im.naturalWidth||300,ih=im.naturalHeight||300;
+  if(it.fit==='stretch')ctx.drawImage(im,0,0,w,h);
+  else if(it.fit==='fit'){const k=Math.min(w/iw,h/ih);ctx.drawImage(im,(w-iw*k)/2,(h-ih*k)/2,iw*k,ih*k)}
+  else{const k=Math.max(w/iw,h/ih),sw=w/k,sh=h/k;ctx.drawImage(im,(iw-sw)/2,(ih-sh)/2,sw,sh,0,0,w,h)}
+  ctx.restore();
+}
+
+function update(){
+  const[PW,PH]=page(),m=num('margin',5),gap=num('gap',3);
+  const list=[];
+  for(const it of items){
+    if(!it.img.complete||!it.img.naturalWidth&&!it.src.startsWith('data:image/svg'))continue;
+    const s=size(it),n=Math.min(200,Math.max(0,parseInt(it.n)||0));
+    if(it.note){
+      let msg='';
+      if(!s)msg='Ange bredd eller höjd.';
+      else{const dpi=Math.min(it.img.naturalWidth/s.w,it.img.naturalHeight/s.h)*25.4;
+        if(dpi<150&&!it.src.startsWith('data:image/svg'))msg='Låg upplösning ('+Math.round(dpi)+' dpi), kan bli suddig.';}
+      it.note.textContent=msg;
+      const row=it.note.closest('.item');
+      if(s){const hi=row.querySelector('[data-key=h]'),wi=row.querySelector('[data-key=w]');
+        hi.placeholder=s.h.toFixed(1);wi.placeholder=s.w.toFixed(1)}
+    }
+    if(s)for(let i=0;i<n;i++)list.push({it,w:s.w,h:s.h});
+  }
+  placed=list.length?pack(list,PW-2*m,PH-2*m,gap,$('rot').checked):[];
+  placed.forEach(p=>{p.x+=m;p.y+=m});
+  missing=list.length-placed.length;
+  const c=$('prev'),k=4;c.width=PW*k;c.height=PH*k;
+  const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+  g.setLineDash([6,6]);g.strokeStyle='#cbd5e6';g.strokeRect(m*k,m*k,(PW-2*m)*k,(PH-2*m)*k);g.setLineDash([]);
+  for(const p of placed){
+    draw(g,p.it,p.x*k,p.y*k,p.w*k,p.h*k,p.turned);
+    if($('cut').checked){g.strokeStyle='#999';g.lineWidth=1;g.strokeRect(p.x*k,p.y*k,p.w*k,p.h*k)}
+  }
+  $('save').disabled=!placed.length;
+  const st=$('status');
+  st.style.color=missing?'var(--bad)':'';
+  st.textContent=!list.length?'':missing?missing+' av '+list.length+' får inte plats på arket. Minska mått, antal, marginal eller mellanrum.':'Alla '+list.length+' får plats.';
+}
+for(const id of['margin','gap','cut','rot','land'])$(id).addEventListener('input',update);
+
+function makePdf(){
+  const[PW,PH]=page();
+  const doc=new jspdf.jsPDF({unit:'mm',format:'a4',orientation:PW>PH?'landscape':'portrait',compress:true});
+  const cache=new Map();let i=0;
+  for(const p of placed){
+    const key=[items.indexOf(p.it),p.turned].join();
+    let e=cache.get(key);
+    if(!e){
+      const k=600/25.4,iw=p.it.img.naturalWidth||3000,ow=p.turned?p.h:p.w,oh=p.turned?p.w:p.h;
+      // högst 600 dpi, och inte mer än originalet (minst 150 dpi)
+      const scale=Math.max(150/25.4,Math.min(k,iw/ow,(p.it.img.naturalHeight||3000)/oh));
+      const c=document.createElement('canvas');c.width=Math.round(p.w*scale);c.height=Math.round(p.h*scale);
+      const g=c.getContext('2d');
+      const jpg=p.it.src.startsWith('data:image/jpeg');
+      g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.imageSmoothingQuality='high';
+      draw(g,p.it,0,0,c.width,c.height,p.turned);
+      e={data:c.toDataURL(jpg?'image/jpeg':'image/png',.95),type:jpg?'JPEG':'PNG',alias:'b'+(i++)};
+      cache.set(key,e);
+    }
+    doc.addImage(e.data,e.type,p.x,p.y,p.w,p.h,e.alias);
+    if($('cut').checked){doc.setDrawColor(150);doc.setLineWidth(.1);doc.rect(p.x,p.y,p.w,p.h)}
+  }
+  return doc;
+}
+$('save').onclick=()=>{
+  try{makePdf().save('bilder-a4.pdf')}
+  catch(err){$('status').textContent='PDF:en sparades inte. Försök igen.';console.error(err)}
+};
+update();
+</script>
+</body>
+</html>
