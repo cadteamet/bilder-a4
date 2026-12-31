@@ -31,6 +31,7 @@ input[type=number]{width:72px}
 .fields{display:flex;flex-wrap:wrap;gap:8px}
 .fields label,.box label{font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:2px}
 .note{font-size:12px;color:var(--bad);margin-top:4px}
+#nosave,#heavy{font-size:13px;margin:0 0 8px}
 button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:inherit;padding:6px 12px}
 .side{display:flex;flex-direction:column;justify-content:space-between;gap:8px}
 .del,.grip{padding:2px 9px}
@@ -77,6 +78,8 @@ canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var
     <label>Höjd mm<input id="allh" type="number" inputmode="decimal" min="0" step="any"></label>
     <button id="allgo" type="button">Använd på alla</button>
   </div>
+  <div id="nosave" class="note" role="status" hidden>Bilderna kan inte sparas i den här webbläsaren. Dom försvinner om du laddar om eller stänger sidan.</div>
+  <div id="heavy" class="note" role="status" hidden></div>
   <div id="list"></div>
   <button id="clear" type="button" hidden>Ta bort alla bilder</button>
 </section>
@@ -86,7 +89,7 @@ canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var
   <div id="status" role="status"></div>
   <p class="small" id="hint" hidden>Dra i en bild på arket, eller i ≡ i listan, för att ändra ordning. På mobilen håller du först inne bilden på arket en kort stund.</p>
   <p class="small">Vid utskrift: välj <b>Verklig storlek</b> eller 100 %, inte "Anpassa till sida". Mät sen kontrollinjen, den ska vara exakt 50 mm.</p>
-  <p class="small">Bilderna lämnar aldrig din enhet. Dom sparas i webbläsaren tills du tar bort dom.</p>
+  <p class="small"><span id="local">Bilderna laddas inte upp någonstans. </span>Dom sparas i webbläsaren tills du tar bort dom.</p>
 </aside>
 </main>
 <script>
@@ -466,6 +469,7 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
 <script>
 const $=id=>document.getElementById(id);
 const NUMS=['margin','gap'],CHECKS=['cut','rot','land','ruler'];
+const MAX=200; // kopior per bild
 let items=[],placed=[],ruler=null,ready=false;
 const num=(id,d)=>{const v=parseFloat($(id).value);return isFinite(v)&&v>=0?v:d};
 const page=()=>$('land').checked?[297,210]:[210,297];
@@ -479,11 +483,12 @@ const dbP=new Promise(r=>{
   }catch{r(null)}
 });
 async function store(name,mode,fn){
-  const d=await dbP;if(!d)return;
+  const d=await dbP,bad=()=>{if(mode==='readwrite')$('nosave').hidden=false};
+  if(!d){bad();return}
   return new Promise(r=>{
     try{const t=d.transaction(name,mode),q=fn(t.objectStore(name));
-      t.oncomplete=()=>r(q&&q.result);t.onerror=t.onabort=()=>r()}
-    catch{r()}
+      t.oncomplete=()=>r(q&&q.result);t.onerror=t.onabort=()=>{bad();r()}}
+    catch{bad();r()}
   });
 }
 const meta=({id,name,w,h,n,fit,def})=>({id,name,w,h,n,fit,def});
@@ -538,6 +543,7 @@ function field(label,it,key,attrs){
   const i=document.createElement('input');Object.assign(i,{type:'number',min:0,value:it[key]},attrs);
   i.dataset.key=key;
   i.oninput=()=>{
+    if(key==='n'&&i.value>MAX)i.value=MAX;
     it[key]=i.value;
     if(key==='w')it.def=false;
     if(key==='h'&&it.def&&parseFloat(i.value)>0){
@@ -559,7 +565,7 @@ function renderList(){
     const mid=document.createElement('div');mid.style.minWidth=0;
     const nm=document.createElement('div');nm.className='name';nm.textContent=it.name;
     const f=document.createElement('div');f.className='fields';
-    f.append(field('Bredd mm',it,'w',{step:'any',inputMode:'decimal'}),field('Höjd mm',it,'h',{step:'any',inputMode:'decimal'}),field('Antal',it,'n',{step:1,min:1,inputMode:'numeric'}));
+    f.append(field('Bredd mm',it,'w',{step:'any',inputMode:'decimal'}),field('Höjd mm',it,'h',{step:'any',inputMode:'decimal'}),field('Antal',it,'n',{step:1,min:1,max:MAX,title:'Högst '+MAX+' per bild',inputMode:'numeric'}));
     const l=document.createElement('label');l.textContent='Om formatet inte stämmer';
     const s=document.createElement('select');
     for(const[v,t]of[['crop','Beskär'],['fit','Visa hela'],['stretch','Sträck']])s.add(new Option(t,v));
@@ -703,7 +709,7 @@ function update(){
   for(const it of items){
     const svg=it.src.startsWith('data:image/svg');
     if(!it.img.complete||!it.img.naturalWidth&&!svg)continue;
-    const s=size(it),n=Math.min(200,Math.max(0,parseInt(it.n)||0));
+    const s=size(it),n=Math.min(MAX,Math.max(0,parseInt(it.n)||0));
     if(it.note){
       let msg='';
       if(!s)msg='Ange bredd eller höjd.';
@@ -719,6 +725,10 @@ function update(){
     }
     if(s)for(let i=0;i<n;i++)list.push({it,w:s.w,h:s.h});
   }
+  // Webbläsaren behöver ungefär 4 byte per pixel, så mobiler får det tungt vid ett par hundra megapixel
+  const mp=items.reduce((a,it)=>a+it.img.naturalWidth*it.img.naturalHeight,0)/1e6;
+  $('heavy').hidden=mp<150;
+  $('heavy').textContent=mp<150?'':'Bilderna är stora, '+Math.round(mp)+' megapixel tillsammans. Sidan kan bli seg eller laddas om, särskilt på mobilen. Ta bort några eller använd mindre bilder.';
   // Kontrollinjen får en remsa längst ner, men ger vika om bilderna behöver platsen
   const edge=Math.max(m,5),strip=edge-m+7,rot=$('rot').checked,own=$('mode').value==='list';
   const lay=h=>(own?rows:pack)(list,PW-2*m,h,gap,rot);
@@ -857,22 +867,21 @@ $('save').onclick=async()=>{
 };
 
 // ---- Start ----
-window.claude?.hot?.snapshot(()=>({items:items.map(it=>({...meta(it),src:it.src})),...opts()}));
-async function start(d){
-  const hot=d?.items;
-  const s=hot?d:await store('state','readonly',o=>o.get('state'));
+if(window.claude)$('local').remove(); // där går nedladdningen via Claude, så lova inget
+async function start(){
+  const s=await store('state','readonly',o=>o.get('state'));
   if(s?.items){
     NUMS.forEach((id,i)=>{if(s.o?.[i]!=null)$(id).value=s.o[i]});
     CHECKS.forEach((id,i)=>{if(s.c?.[i]!=null)$(id).checked=s.c[i]});
     if(s.m)$('mode').value=s.m;
     for(const it of s.items){
-      const src=hot?it.src:await store('img','readonly',o=>o.get(it.id));
+      const src=await store('img','readonly',o=>o.get(it.id));
       if(src)addSrc(src,it.name,it);
     }
   }
   ready=true;renderList();update();
 }
-window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
+start();
 </script>
 </body>
 </html>
