@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bilder på A4</title>
-<meta name="claude:search" content="Ett verktyg för att placera flera småbilder på ett A4. Man lägger in bilder, anger mått i millimeter och antal, kan sätta samma mått på alla, ser en förhandsvisning och laddar ner en PDF för utskrift i verklig storlek, med en kontrollinje på 50 mm.">
+<meta name="claude:search" content="Ett verktyg för att placera flera småbilder på ett A4. Man lägger in bilder, anger mått i millimeter och antal, kan sätta samma mått på alla, ändra ordning genom att dra i listan eller på arket, ser en förhandsvisning och laddar ner en PDF för utskrift i verklig storlek, med en kontrollinje på 50 mm.">
 <style>
 :root{--bg:#f4f4f2;--card:#fff;--ink:#1c1c1a;--dim:#66665f;--line:#d9d9d3;--acc:#1f5fbf;--bad:#b3261e}
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#222220;--ink:#ecece6;--dim:#a2a29a;--line:#3a3a36;--acc:#7fb0ff;--bad:#ff8a80}}
@@ -32,10 +32,14 @@ input[type=number]{width:72px}
 .fields label,.box label{font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:2px}
 .note{font-size:12px;color:var(--bad);margin-top:4px}
 button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:inherit;padding:6px 12px}
-.del{align-self:start;padding:2px 9px}
+.side{display:flex;flex-direction:column;justify-content:space-between;gap:8px}
+.del,.grip{padding:2px 9px}
+.grip{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;color:var(--dim)}
+.item.moving{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+.item.moving .grip{cursor:grabbing}
 #clear{margin-top:4px}
 aside{position:sticky;top:12px}
-canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line);box-shadow:0 2px 10px #0002}
+canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line);box-shadow:0 2px 10px #0002;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #save{width:100%;margin-top:12px;padding:11px;background:var(--acc);border-color:var(--acc);color:var(--card);font-weight:600}
 #save:disabled{opacity:.45;cursor:default}
 #status{margin-top:8px;font-size:13px}
@@ -45,7 +49,7 @@ canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var
   aside{position:static}
   /* 16px hindrar iPhone från att zooma in när man trycker i ett fält */
   input[type=number],select{font-size:16px;padding:7px 8px}
-  .del{padding:7px 14px}
+  .del,.grip{padding:7px 14px}
 }
 </style>
 </head>
@@ -62,6 +66,7 @@ canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var
     <label><input id="rot" type="checkbox" checked> Får roteras</label>
     <label><input id="land" type="checkbox"> Liggande A4</label>
     <label><input id="ruler" type="checkbox" checked> Kontrollinje 50 mm</label>
+    <label>Placering <select id="mode"><option value="auto">Så tätt som möjligt</option><option value="list">I listans ordning</option></select></label>
   </div>
   <div class="box" id="allbox" hidden>
     <strong>Samma mått på alla bilder</strong>
@@ -76,6 +81,7 @@ canvas{display:block;width:100%;height:auto;background:#fff;border:1px solid var
   <canvas id="prev" width="840" height="1188" role="img" aria-label="Förhandsvisning av arket"></canvas>
   <button id="save" type="button" disabled>Ladda ner PDF</button>
   <div id="status" role="status"></div>
+  <p class="small" id="hint" hidden>Dra i en bild på arket, eller i ≡ i listan, för att ändra ordning. På mobilen håller du först inne bilden på arket en kort stund.</p>
   <p class="small">Vid utskrift: välj <b>Verklig storlek</b> eller 100 %, inte "Anpassa till sida". Mät sen kontrollinjen, den ska vara exakt 50 mm.</p>
   <p class="small">Bilderna lämnar aldrig din enhet. Dom sparas i webbläsaren tills du tar bort dom.</p>
 </aside>
@@ -478,7 +484,7 @@ async function store(name,mode,fn){
   });
 }
 const meta=({id,name,w,h,n,fit,def})=>({id,name,w,h,n,fit,def});
-const opts=()=>({o:NUMS.map(i=>$(i).value),c:CHECKS.map(i=>$(i).checked)});
+const opts=()=>({o:NUMS.map(i=>$(i).value),c:CHECKS.map(i=>$(i).checked),m:$('mode').value});
 let timer;
 function persist(){
   if(!ready)return;
@@ -543,6 +549,7 @@ function renderList(){
   $('list').textContent='';
   $('allbox').hidden=items.length<2;
   $('clear').hidden=!items.length;
+  $('hint').hidden=items.length<2;
   for(const it of items){
     const row=document.createElement('div');row.className='item';
     const im=document.createElement('img');im.src=it.src;im.alt='';
@@ -559,8 +566,43 @@ function renderList(){
     mid.append(nm,f,note);
     const del=document.createElement('button');del.type='button';del.className='del';del.textContent='×';del.title='Ta bort';del.setAttribute('aria-label','Ta bort '+it.name);
     del.onclick=()=>drop(it);
-    row.append(im,mid,del);$('list').appendChild(row);
+    const side=document.createElement('div');side.className='side';side.append(del);
+    if(items.length>1){
+      const grip=document.createElement('button');grip.type='button';grip.className='grip';grip.textContent='≡';grip.title='Dra för att ändra ordning';
+      grip.setAttribute('aria-label','Flytta '+it.name+', dra eller använd pil upp och ner');
+      grip.onpointerdown=e=>dragRow(e,row);
+      grip.onkeydown=e=>{
+        const d=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0,i=items.indexOf(it);
+        if(!d)return;e.preventDefault();
+        if(!items[i+d])return;
+        items.splice(i,1);items.splice(i+d,0,it);$('mode').value='list';renderList();update();
+        $('list').children[i+d].querySelector('.grip').focus();
+      };
+      side.append(grip);
+    }
+    row.item=it;row.append(im,mid,side);$('list').appendChild(row);
   }
+}
+// Drar en rad i listan. Det är grannarna som flyttas runt raden, så att fingret inte tappar greppet.
+function dragRow(e,row){
+  if(e.button)return;
+  const list=$('list'),mid=el=>{const b=el.getBoundingClientRect();return b.top+b.height/2};
+  let y=e.clientY,moved=false;
+  row.classList.add('moving');
+  const step=()=>{
+    let o;
+    while((o=row.nextElementSibling)&&y>mid(o)){list.insertBefore(o,row);moved=true}
+    while((o=row.previousElementSibling)&&y<mid(o)){list.insertBefore(o,row.nextSibling);moved=true}
+  };
+  const move=ev=>{if(ev.pointerId===e.pointerId){y=ev.clientY;step()}};
+  const scroll=setInterval(()=>{const d=y<70?-10:y>innerHeight-70?10:0;if(d){scrollBy(0,d);step()}},16);
+  const end=ev=>{
+    if(ev.pointerId!==e.pointerId)return;
+    clearInterval(scroll);removeEventListener('pointermove',move);removeEventListener('pointerup',end);removeEventListener('pointercancel',end);
+    row.classList.remove('moving');
+    if(moved){items=[...list.children].map(x=>x.item);$('mode').value='list';update()}
+  };
+  addEventListener('pointermove',move);addEventListener('pointerup',end);addEventListener('pointercancel',end);
 }
 $('allgo').onclick=()=>{
   const w=$('allw').value,h=$('allh').value;
@@ -608,6 +650,21 @@ function pack(list,W,H,gap,rotate){
   return best.out;
 }
 
+// Radvis i listans ordning, vänster till höger. Roterar bara det som annars är för brett.
+function rows(list,W,H,gap,rotate){
+  const out=[],E=1e-6;let x=0,y=0,rowH=0;
+  for(const r of list){
+    const turned=rotate&&r.w>W+E&&r.h<=W+E,w=turned?r.h:r.w,h=turned?r.w:r.h;
+    if(w>W+E)continue;
+    let nx=x,ny=y,nr=rowH;
+    if(nx>0&&nx+w>W+E){nx=0;ny+=nr+gap;nr=0}
+    if(ny+h>H+E)continue;
+    out.push({it:r.it,x:nx,y:ny,w,h,turned});
+    x=nx+w+gap;y=ny;rowH=Math.max(nr,h);
+  }
+  return out;
+}
+
 // Ritar en bild i sin målstorlek (w×h i pixlar) enligt valt läge
 function draw(ctx,it,x,y,w,h,turned){
   ctx.save();ctx.translate(x,y);
@@ -642,17 +699,18 @@ function update(){
     if(s)for(let i=0;i<n;i++)list.push({it,w:s.w,h:s.h});
   }
   // Kontrollinjen får en remsa längst ner, men ger vika om bilderna behöver platsen
-  const edge=Math.max(m,5),strip=edge-m+7,rot=$('rot').checked;
+  const edge=Math.max(m,5),strip=edge-m+7,rot=$('rot').checked,own=$('mode').value==='list';
+  const lay=h=>(own?rows:pack)(list,PW-2*m,h,gap,rot);
   placed=[];ruler=null;let gaveWay=false;
   if(list.length){
     if($('ruler').checked){
-      placed=pack(list,PW-2*m,PH-2*m-strip,gap,rot);
+      placed=lay(PH-2*m-strip);
       ruler={x:edge,y:PH-edge-2};
       if(placed.length<list.length){
-        const full=pack(list,PW-2*m,PH-2*m,gap,rot);
+        const full=lay(PH-2*m);
         if(full.length>placed.length){placed=full;ruler=null;gaveWay=true}
       }
-    }else placed=pack(list,PW-2*m,PH-2*m,gap,rot);
+    }else placed=lay(PH-2*m);
   }
   placed.forEach(p=>{p.x+=m;p.y+=m});
   const missing=list.length-placed.length;
@@ -671,11 +729,69 @@ function update(){
   $('save').disabled=!placed.length;
   const st=$('status');
   st.style.color=missing?'var(--bad)':'';
-  st.textContent=!list.length?'':missing?missing+' av '+list.length+' får inte plats på arket. Minska mått, antal, marginal eller mellanrum.':(list.length===1?'Bilden får plats.':'Alla '+list.length+' får plats.')+(gaveWay?' Kontrollinjen fick inte plats.':'');
+  st.textContent=!list.length?'':missing?missing+' av '+list.length+' får inte plats på arket. '+(own?'Välj "Så tätt som möjligt" eller minska mått och antal.':'Minska mått, antal, marginal eller mellanrum.'):(list.length===1?'Bilden får plats.':'Alla '+list.length+' får plats.')+(gaveWay?' Kontrollinjen fick inte plats.':'');
   persist();
 }
 const rulerLines=(x,y)=>[[x,y,x+50,y],[x,y-1.5,x,y+1.5],[x+50,y-1.5,x+50,y+1.5]];
-for(const id of[...NUMS,...CHECKS])$(id).addEventListener('input',update);
+for(const id of[...NUMS,...CHECKS,'mode'])$(id).addEventListener('input',update);
+
+// ---- Dra bilder på arket ----
+const cv=$('prev');let drag=null;
+const at=e=>{const b=cv.getBoundingClientRect(),[PW,PH]=page();return{x:(e.clientX-b.left)/b.width*PW,y:(e.clientY-b.top)/b.height*PH}};
+const hit=q=>items.length>1&&placed.find(p=>q.x>=p.x&&q.x<=p.x+p.w&&q.y>=p.y&&q.y<=p.y+p.h);
+const reading=()=>$('mode').value==='list'?placed:[...placed].sort((a,b)=>a.y-b.y||a.x-b.x);
+function grab(q){
+  const p=hit(q);if(!p)return false;
+  const base=document.createElement('canvas');base.width=cv.width;base.height=cv.height;base.getContext('2d').drawImage(cv,0,0);
+  drag={p,base,dx:q.x-p.x,dy:q.y-p.y,to:null};cv.style.cursor='grabbing';slide(q);return true;
+}
+function slide(q){
+  const{p,base,dx,dy}=drag,g=cv.getContext('2d'),k=4;
+  const dist=o=>Math.hypot(Math.max(o.x-q.x,0,q.x-o.x-o.w),Math.max(o.y-q.y,0,q.y-o.y-o.h));
+  const near=placed.reduce((a,b)=>dist(b)<dist(a)?b:a);
+  drag.to=null;
+  g.drawImage(base,0,0);
+  g.fillStyle='#ffffffb0';for(const o of placed)if(o.it===p.it)g.fillRect(o.x*k,o.y*k,o.w*k,o.h*k);
+  if(near.it!==p.it){
+    // Alla kopior av en bild hålls ihop, så strecket visas före den första eller efter den sista
+    const same=reading().filter(o=>o.it===near.it),pos=same.indexOf(near)+(q.x>near.x+near.w/2?1:0),after=pos>same.length/2;
+    drag.to={it:near.it,after};
+    const o=after?same[same.length-1]:same[0];
+    g.fillStyle='#1f5fbf';g.fillRect((after?o.x+o.w+.4:o.x-1.9)*k,o.y*k,1.5*k,o.h*k);
+  }
+  g.globalAlpha=.75;draw(g,p.it,(q.x-dx)*k,(q.y-dy)*k,p.w*k,p.h*k,p.turned);g.globalAlpha=1;
+}
+function release(ok){
+  if(!drag)return;
+  const{p,to}=drag;drag=null;cv.style.cursor='';
+  if(ok&&to){
+    if($('mode').value!=='list'){const seen=new Set(reading().map(o=>o.it));items=[...seen,...items.filter(x=>!seen.has(x))]}
+    items=items.filter(x=>x!==p.it);
+    items.splice(items.indexOf(to.it)+(to.after?1:0),0,p.it);
+    $('mode').value='list';renderList();
+  }
+  update();
+}
+cv.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch'&&!e.button&&grab(at(e))){e.preventDefault();cv.setPointerCapture(e.pointerId)}});
+cv.addEventListener('pointermove',e=>{if(e.pointerType==='touch')return;if(drag)slide(at(e));else cv.style.cursor=hit(at(e))?'grab':''});
+cv.addEventListener('pointerup',e=>{if(e.pointerType!=='touch')release(true)});
+cv.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch')release(false)});
+// Med fingret: håll inne en kort stund, annars skrollar sidan som vanligt
+let hold;
+cv.addEventListener('touchstart',e=>{
+  clearTimeout(hold);
+  if(e.touches.length>1){release(false);return}
+  const t=e.touches[0],q=at(t);cv.start=[t.clientX,t.clientY];
+  hold=setTimeout(()=>{if(grab(q))navigator.vibrate?.(15)},250);
+},{passive:true});
+cv.addEventListener('touchmove',e=>{
+  const t=e.touches[0];
+  if(drag){e.preventDefault();slide(at(t))}
+  else if(Math.hypot(t.clientX-cv.start[0],t.clientY-cv.start[1])>8)clearTimeout(hold);
+},{passive:false});
+cv.addEventListener('touchend',e=>{clearTimeout(hold);if(drag){e.preventDefault();release(true)}});
+cv.addEventListener('touchcancel',()=>{clearTimeout(hold);release(false)});
+cv.addEventListener('contextmenu',e=>{if(drag)e.preventDefault()});
 
 // ---- PDF ----
 function makePdf(){
@@ -727,6 +843,7 @@ async function start(d){
   if(s?.items){
     NUMS.forEach((id,i)=>{if(s.o?.[i]!=null)$(id).value=s.o[i]});
     CHECKS.forEach((id,i)=>{if(s.c?.[i]!=null)$(id).checked=s.c[i]});
+    if(s.m)$('mode').value=s.m;
     for(const it of s.items){
       const src=hot?it.src:await store('img','readonly',o=>o.get(it.id));
       if(src)addSrc(src,it.name,it);
