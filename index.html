@@ -35,7 +35,10 @@ button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line
 .side{display:flex;flex-direction:column;justify-content:space-between;gap:8px}
 .del,.grip{padding:2px 9px}
 .grip{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;color:var(--dim)}
-.item.moving{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
+#list{position:relative}
+.item.moving{position:relative;z-index:2;border-color:var(--acc);box-shadow:0 0 0 1px var(--acc),0 14px 30px #0005}
+.slot{position:absolute;left:0;right:0;border:2px dashed var(--acc);border-radius:10px;opacity:.6}
+.dragging,.dragging *{cursor:grabbing!important}
 .item.moving .grip{cursor:grabbing}
 #clear{margin-top:4px}
 aside{position:sticky;top:12px}
@@ -583,23 +586,41 @@ function renderList(){
     row.item=it;row.append(im,mid,side);$('list').appendChild(row);
   }
 }
-// Drar en rad i listan. Det är grannarna som flyttas runt raden, så att fingret inte tappar greppet.
+// Drar en rad i listan. Raden följer pekaren med transform medan grannarna flyttas runt den i sidan,
+// så att fingret aldrig tappar greppet. Positioner läses med offsetTop, som inte påverkas av animationerna.
+const calm=matchMedia('(prefers-reduced-motion:reduce)');
 function dragRow(e,row){
-  if(e.button)return;
-  const list=$('list'),mid=el=>{const b=el.getBoundingClientRect();return b.top+b.height/2};
+  if(e.button||row.classList.contains('moving'))return;
+  const list=$('list'),top=()=>list.getBoundingClientRect().top,mid=o=>o.offsetTop+o.offsetHeight/2;
+  const grab=e.clientY-row.getBoundingClientRect().top;
+  const slot=document.createElement('div');slot.className='slot';
   let y=e.clientY,moved=false;
-  row.classList.add('moving');
+  row.classList.add('moving');document.documentElement.classList.add('dragging');
+  const jump=(o,ref)=>{
+    const was=o.offsetTop;list.insertBefore(o,ref);moved=true;
+    if(!calm.matches)o.animate([{transform:'translateY('+(was-o.offsetTop)+'px)'},{transform:'none'}],{duration:160,easing:'ease-out'});
+  };
+  const near=d=>row[d]===slot?null:row[d];
   const step=()=>{
     let o;
-    while((o=row.nextElementSibling)&&y>mid(o)){list.insertBefore(o,row);moved=true}
-    while((o=row.previousElementSibling)&&y<mid(o)){list.insertBefore(o,row.nextSibling);moved=true}
+    const pos=Math.max(-24,Math.min(y-grab-top(),list.offsetHeight-row.offsetHeight+24));
+    // Byter plats när blockets kant passerar grannens mitt
+    while((o=near('nextElementSibling'))&&pos+row.offsetHeight>mid(o))jump(o,row);
+    while((o=near('previousElementSibling'))&&pos<mid(o))jump(o,row.nextSibling);
+    row.style.transform='translateY('+(pos-row.offsetTop)+'px) scale(1.02)';
+    slot.style.top=row.offsetTop+'px';slot.style.height=row.offsetHeight+'px';
   };
+  list.appendChild(slot);step();
   const move=ev=>{if(ev.pointerId===e.pointerId){y=ev.clientY;step()}};
   const scroll=setInterval(()=>{const d=y<70?-10:y>innerHeight-70?10:0;if(d){scrollBy(0,d);step()}},16);
   const end=ev=>{
     if(ev.pointerId!==e.pointerId)return;
     clearInterval(scroll);removeEventListener('pointermove',move);removeEventListener('pointerup',end);removeEventListener('pointercancel',end);
-    row.classList.remove('moving');
+    document.documentElement.classList.remove('dragging');
+    slot.remove();
+    const from=row.style.transform,done=()=>row.classList.remove('moving');row.style.transform='';
+    if(calm.matches)done();
+    else row.animate([{transform:from},{transform:'none'}],{duration:160,easing:'ease-out'}).onfinish=done;
     if(moved){items=[...list.children].map(x=>x.item);$('mode').value='list';update()}
   };
   addEventListener('pointermove',move);addEventListener('pointerup',end);addEventListener('pointercancel',end);
